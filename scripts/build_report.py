@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a self-contained interactive HTML Pareto-trajectory & rollout explorer."""
+"""Build a self-contained interactive HTML Pareto-trajectory & rollout explorer across all suites."""
 
 from __future__ import annotations
 
@@ -10,9 +10,41 @@ from typing import Any
 
 RUN_SPECS = [
     ("fixed_lambda", "Fixed λ (SWE-2)", "#6b7280"),
-    ("alpha_0.0", "α = 0.0 (cost)", "#0ea5e9"),
-    ("alpha_0.5", "α = 0.5 (balanced)", "#8b5cf6"),
-    ("alpha_1.0", "α = 1.0 (accuracy)", "#f97316"),
+    ("alpha_0.0", "α = 0.0 (naive)", "#0ea5e9"),
+    ("alpha_0.5", "α = 0.5 (naive)", "#8b5cf6"),
+    ("alpha_1.0", "α = 1.0 (naive)", "#f97316"),
+    ("stab_alpha_0.0", "α = 0.0 (stabilized dual)", "#0284c7"),
+    ("stab_alpha_0.5", "α = 0.5 (stabilized dual)", "#7c3aed"),
+    ("stab_alpha_1.0", "α = 1.0 (stabilized dual)", "#ea580c"),
+    ("isolated_alpha_0.5", "α = 0.5 + Per-Effort LoRA", "#10b981"),
+    ("drgrpo_alpha_1.0", "α = 1.0 + Dr. GRPO", "#e11d48"),
+]
+
+SUITES = [
+    {
+        "id": "causal",
+        "label": "Causal Mechanism Proofs",
+        "desc": "Direct head-to-head proof of collapse contagion (shared vs. per-effort LoRA on α=0.5) and the short-CoT ratchet (standard GRPO vs. Dr. GRPO on α=1.0).",
+        "runs": ["fixed_lambda", "alpha_0.5", "isolated_alpha_0.5", "alpha_1.0", "drgrpo_alpha_1.0"],
+    },
+    {
+        "id": "naive",
+        "label": "1. Naive Adaptive-λ (Std GRPO)",
+        "desc": "SWE-2 fixed λ vs. unclipped mirror-descent adaptive-λ (η=0.45, ema=0.6) under standard GRPO.",
+        "runs": ["fixed_lambda", "alpha_0.0", "alpha_0.5", "alpha_1.0"],
+    },
+    {
+        "id": "stabilized",
+        "label": "2. Stabilized Dual (Std GRPO)",
+        "desc": "Damped & clipped dual (η=0.10, |Δlog λ|≤0.15, ema=0.8, max λ=1.0) under standard GRPO.",
+        "runs": ["fixed_lambda", "stab_alpha_0.0", "stab_alpha_0.5", "stab_alpha_1.0"],
+    },
+    {
+        "id": "all",
+        "label": "All 9 Runs",
+        "desc": "Every seed-matched condition overlaid together.",
+        "runs": [r[0] for r in RUN_SPECS],
+    },
 ]
 
 
@@ -38,7 +70,11 @@ def collect_data(results_dir: Path) -> dict[str, Any]:
             "metrics": load_jsonl(rdir / "metrics.jsonl"),
             "rollouts": load_jsonl(rdir / "rollouts.jsonl"),
         }
-    return {"baseline": baseline, "runs": runs}
+    suites = [
+        {**s, "runs": [rid for rid in s["runs"] if rid in runs]}
+        for s in SUITES
+    ]
+    return {"baseline": baseline, "runs": runs, "suites": suites}
 
 
 HTML_TEMPLATE = r"""<!doctype html>
@@ -46,7 +82,7 @@ HTML_TEMPLATE = r"""<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Adaptive-λ Pareto Steering on Qwen2.5-0.5B (GRPO)</title>
+<title>Adaptive-λ Pareto Steering on Qwen2.5-0.5B (LoRA GRPO)</title>
 <style>
   :root {
     --bg: #fafafa;
@@ -54,21 +90,24 @@ HTML_TEMPLATE = r"""<!doctype html>
     --ink: #111827;
     --muted: #6b7280;
     --border: #e5e7eb;
-    --accent: #111827;
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    padding: 32px 20px 64px;
+    padding: 28px 20px 64px;
     background: var(--bg);
     color: var(--ink);
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
     line-height: 1.5;
   }
-  .wrap { max-width: 1120px; margin: 0 auto; }
-  header { margin-bottom: 24px; }
-  h1 { font-size: 26px; font-weight: 700; margin: 0 0 6px; letter-spacing: -0.02em; }
-  .subtitle { color: var(--muted); font-size: 14px; margin: 0; }
+  .wrap { max-width: 1140px; margin: 0 auto; }
+  header { margin-bottom: 18px; }
+  h1 { font-size: 25px; font-weight: 700; margin: 0 0 6px; letter-spacing: -0.02em; }
+  .subtitle { color: var(--muted); font-size: 13.5px; margin: 0; }
+  .suite-bar {
+    display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 6px;
+  }
+  .suite-desc { font-size: 13px; color: var(--muted); margin: 0 0 16px; }
   .grid-2 { display: grid; grid-template-columns: 1.15fr 1fr; gap: 18px; margin-bottom: 18px; }
   @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
   .card {
@@ -81,31 +120,31 @@ HTML_TEMPLATE = r"""<!doctype html>
   .card h2 { font-size: 15px; font-weight: 650; margin: 0 0 4px; }
   .card .desc { font-size: 12.5px; color: var(--muted); margin: 0 0 14px; }
   .controls {
-    display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
     margin-bottom: 14px; font-size: 13px;
   }
   .pill {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 5px 11px; border-radius: 999px; border: 1px solid var(--border);
-    background: #fff; cursor: pointer; font-size: 12.5px; font-weight: 500;
+    background: #fff; cursor: pointer; font-size: 12px; font-weight: 500;
     transition: opacity 0.15s;
   }
-  .pill.off { opacity: 0.35; }
-  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+  .pill.off { opacity: 0.3; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
   button.btn {
     padding: 6px 12px; border-radius: 8px; border: 1px solid var(--border);
     background: #111827; color: #fff; font-size: 12.5px; font-weight: 500; cursor: pointer;
   }
   button.btn.secondary { background: #fff; color: var(--ink); }
-  button.btn.active { background: #111827; color: #fff; }
+  button.btn.active { background: #111827; color: #fff; border-color: #111827; }
   .slider-row {
     display: flex; align-items: center; gap: 12px; margin-top: 8px; font-size: 13px;
   }
   input[type=range] { flex: 1; accent-color: #111827; }
   svg { width: 100%; height: auto; display: block; overflow: visible; }
   table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); }
-  th { font-weight: 600; color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: 0.03em; }
+  th, td { padding: 7px 10px; text-align: left; border-bottom: 1px solid var(--border); }
+  th { font-weight: 600; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; }
   .num { font-variant-numeric: tabular-nums; text-align: right; }
   .good { color: #059669; font-weight: 600; }
   .bad { color: #dc2626; font-weight: 600; }
@@ -133,9 +172,11 @@ HTML_TEMPLATE = r"""<!doctype html>
   <header>
     <h1>Adaptive-λ Pareto Frontier Steering on Qwen2.5-0.5B-Instruct (LoRA GRPO)</h1>
     <p class="subtitle">
-      Seed-matched single-T4 experiment testing SWE-2's fixed slope penalty vs. Anish Lakkapragada's mirror-descent adaptive-λ update
-      across α ∈ {0.0, 0.5, 1.0} on GSM8K (held-out eval N = <span id="eval-n"></span>, 3 effort levels).
+      9 seed-matched single-T4 runs on GSM8K (held-out eval N = <span id="eval-n"></span>, 3 effort levels, 35 GRPO steps each):
+      testing SWE-2's fixed slope penalty vs. mirror-descent adaptive-λ, stabilized duals, per-effort LoRA isolation, and Dr. GRPO.
     </p>
+    <div class="suite-bar" id="suite-bar"></div>
+    <p class="suite-desc" id="suite-desc"></p>
   </header>
 
   <div class="card">
@@ -152,8 +193,8 @@ HTML_TEMPLATE = r"""<!doctype html>
         </div>
       </div>
       <div>
-        <h2>Relative Steering Trajectories (Medium + Mean)</h2>
-        <p class="desc">Relative cost change (left = cheaper) vs. relative solve-rate gain (up = more accurate) from π₀.</p>
+        <h2>Relative Steering Trajectories</h2>
+        <p class="desc">Relative token cost change (← cheaper) vs. relative solve gain (↑ better) from π₀.</p>
         <div class="tabs" id="effort-tabs"></div>
         <svg id="steer-svg" viewBox="0 0 460 310"></svg>
       </div>
@@ -161,7 +202,7 @@ HTML_TEMPLATE = r"""<!doctype html>
   </div>
 
   <div class="card">
-    <h2>Final Held-Out Eval Summary (vs. Base Policy π₀)</h2>
+    <h2>Final Held-Out Eval Summary (Step 35 vs. Base Policy π₀)</h2>
     <p class="desc">Held-out GSM8K solve rate, mean completion tokens, relative deltas (u = Δs/s₀, v = −Δc/c₀), and final λ⁽ᵉ⁾.</p>
     <div style="overflow-x:auto"><table id="summary-table"></table></div>
   </div>
@@ -175,7 +216,7 @@ HTML_TEMPLATE = r"""<!doctype html>
 
   <div class="card">
     <h2>Side-by-Side Rollout Inspector (Final Eval Step)</h2>
-    <p class="desc">Inspect actual held-out completions across conditions on the exact same GSM8K problem.</p>
+    <p class="desc">Compare actual held-out completions across active conditions on the exact same GSM8K problem.</p>
     <div class="controls">
       <label>Effort: <select id="rollout-effort"><option value="low">low</option><option value="medium" selected>medium</option><option value="high">high</option></select></label>
       <label>Problem: <select id="rollout-prob"></select></label>
@@ -188,8 +229,9 @@ HTML_TEMPLATE = r"""<!doctype html>
 <script>
 const DATA = __DATA_JSON__;
 const EFFORTS = ["low", "medium", "high"];
-const RUN_IDS = Object.keys(DATA.runs);
-const activeRuns = new Set(RUN_IDS);
+let currentSuite = DATA.suites[0];
+let suiteRunIds = [...currentSuite.runs];
+let activeRuns = new Set(suiteRunIds);
 let currentIdx = 0;
 let playing = false;
 let playTimer = null;
@@ -198,8 +240,7 @@ let diagMode = "lambda_medium";
 
 document.getElementById("eval-n").textContent = DATA.baseline.eval_size;
 
-// Determine common eval steps
-const firstRun = DATA.runs[RUN_IDS[0]];
+const firstRun = DATA.runs[Object.keys(DATA.runs)[0]];
 const evalSteps = firstRun ? firstRun.evals.map(e => e.step) : [0];
 currentIdx = evalSteps.length - 1;
 
@@ -214,20 +255,45 @@ function el(tag, attrs = {}, text = null) {
   return n;
 }
 
-// Run toggle pills
+// Suite switcher
+const suiteBar = document.getElementById("suite-bar");
+function renderSuiteBar() {
+  suiteBar.innerHTML = "";
+  DATA.suites.forEach(s => {
+    const b = document.createElement("button");
+    b.className = "btn secondary" + (s.id === currentSuite.id ? " active" : "");
+    b.textContent = s.label;
+    b.onclick = () => {
+      currentSuite = s;
+      suiteRunIds = [...s.runs];
+      activeRuns = new Set(suiteRunIds);
+      renderSuiteBar();
+      renderPills();
+      renderAll();
+      renderRollouts();
+    };
+    suiteBar.appendChild(b);
+  });
+  document.getElementById("suite-desc").textContent = currentSuite.desc;
+}
+
 const pillsEl = document.getElementById("run-pills");
-RUN_IDS.forEach(rid => {
-  const r = DATA.runs[rid];
-  const p = document.createElement("button");
-  p.className = "pill";
-  p.innerHTML = `<span class="dot" style="background:${r.color}"></span>${r.label}`;
-  p.onclick = () => {
-    if (activeRuns.has(rid)) activeRuns.delete(rid); else activeRuns.add(rid);
-    p.classList.toggle("off", !activeRuns.has(rid));
-    renderAll();
-  };
-  pillsEl.appendChild(p);
-});
+function renderPills() {
+  pillsEl.innerHTML = "";
+  suiteRunIds.forEach(rid => {
+    const r = DATA.runs[rid];
+    const p = document.createElement("button");
+    p.className = "pill" + (activeRuns.has(rid) ? "" : " off");
+    p.innerHTML = `<span class="dot" style="background:${r.color}"></span>${r.label}`;
+    p.onclick = () => {
+      if (activeRuns.has(rid)) activeRuns.delete(rid); else activeRuns.add(rid);
+      p.classList.toggle("off", !activeRuns.has(rid));
+      renderAll();
+      renderRollouts();
+    };
+    pillsEl.appendChild(p);
+  });
+}
 
 // Effort tabs for steering chart
 const effTabs = document.getElementById("effort-tabs");
@@ -272,9 +338,8 @@ function renderPareto() {
   const W = 540, H = 340, pad = {l: 52, r: 20, t: 18, b: 42};
   const pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
 
-  // Compute bounds across all evals
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  RUN_IDS.forEach(rid => {
+  suiteRunIds.forEach(rid => {
     DATA.runs[rid].evals.forEach(ev => {
       EFFORTS.forEach(e => {
         const pt = ev.efforts[e];
@@ -285,15 +350,14 @@ function renderPareto() {
       });
     });
   });
-  minX = Math.max(0, Math.floor((minX - 25) / 20) * 20);
-  maxX = Math.ceil((maxX + 25) / 20) * 20;
+  minX = Math.max(0, Math.floor((minX - 20) / 20) * 20);
+  maxX = Math.ceil((maxX + 20) / 20) * 20;
   minY = Math.max(0, Math.floor((minY - 0.05) * 20) / 20);
   maxY = Math.min(1, Math.ceil((maxY + 0.05) * 20) / 20);
 
   const sx = x => pad.l + ((x - minX) / Math.max(maxX - minX, 1)) * pw;
   const sy = y => pad.t + ph - ((y - minY) / Math.max(maxY - minY, 0.01)) * ph;
 
-  // Gridlines
   for (let i = 0; i <= 4; i++) {
     const yv = minY + (maxY - minY) * (i / 4);
     const y = sy(yv);
@@ -309,7 +373,6 @@ function renderPareto() {
   svg.appendChild(el("text", {x: pad.l + pw/2, y: H - 6, "text-anchor": "middle", "font-size": 12, fill: "#374151"}, "Mean Completion Tokens"));
   svg.appendChild(el("text", {x: 14, y: pad.t + ph/2, transform: `rotate(-90 14 ${pad.t + ph/2})`, "text-anchor": "middle", "font-size": 12, fill: "#374151"}, "GSM8K Solve Rate"));
 
-  // Base frontier (dashed)
   const basePts = EFFORTS.map(e => `${sx(DATA.baseline.efforts[e].mean_tokens)},${sy(DATA.baseline.efforts[e].solve_rate)}`).join(" ");
   svg.appendChild(el("polyline", {points: basePts, fill: "none", stroke: "#9ca3af", "stroke-width": 1.6, "stroke-dasharray": "5 4"}));
   EFFORTS.forEach(e => {
@@ -317,28 +380,24 @@ function renderPareto() {
     svg.appendChild(el("circle", {cx: sx(b.mean_tokens), cy: sy(b.solve_rate), r: 3.5, fill: "#fff", stroke: "#9ca3af", "stroke-width": 1.5}));
   });
 
-  // Active runs up to currentIdx
-  RUN_IDS.forEach(rid => {
+  suiteRunIds.forEach(rid => {
     if (!activeRuns.has(rid)) return;
     const r = DATA.runs[rid];
     const maxI = Math.min(currentIdx, r.evals.length - 1);
 
-    // Trails per effort
     EFFORTS.forEach(e => {
       const trail = [];
       for (let i = 0; i <= maxI; i++) {
         const pt = r.evals[i].efforts[e];
         trail.push(`${sx(pt.mean_tokens)},${sy(pt.solve_rate)}`);
       }
-      svg.appendChild(el("polyline", {points: trail.join(" "), fill: "none", stroke: r.color, "stroke-width": 1.5, opacity: 0.4}));
+      svg.appendChild(el("polyline", {points: trail.join(" "), fill: "none", stroke: r.color, "stroke-width": 1.4, opacity: 0.35}));
     });
 
-    // Current step frontier curve
     const cur = r.evals[maxI];
     const fPts = EFFORTS.map(e => `${sx(cur.efforts[e].mean_tokens)},${sy(cur.efforts[e].solve_rate)}`).join(" ");
-    svg.appendChild(el("polyline", {points: fPts, fill: "none", stroke: r.color, "stroke-width": 2.4}));
+    svg.appendChild(el("polyline", {points: fPts, fill: "none", stroke: r.color, "stroke-width": 2.5}));
 
-    // Markers (low=circle, medium=square, high=triangle)
     EFFORTS.forEach(e => {
       const pt = cur.efforts[e];
       const cx = sx(pt.mean_tokens), cy = sy(pt.solve_rate);
@@ -346,8 +405,7 @@ function renderPareto() {
       if (e === "low") m = el("circle", {cx, cy, r: 5, fill: r.color, stroke: "#fff", "stroke-width": 1.4});
       else if (e === "medium") m = el("rect", {x: cx - 4.5, y: cy - 4.5, width: 9, height: 9, fill: r.color, stroke: "#fff", "stroke-width": 1.4});
       else m = el("polygon", {points: `${cx},${cy-6} ${cx-5.5},${cy+4.5} ${cx+5.5},${cy+4.5}`, fill: r.color, stroke: "#fff", "stroke-width": 1.4});
-      const t = el("title", {}, `${r.label} (${e}, step ${cur.step}): ${(pt.solve_rate*100).toFixed(1)}% @ ${pt.mean_tokens.toFixed(1)} tok`);
-      m.appendChild(t);
+      m.appendChild(el("title", {}, `${r.label} (${e}, step ${cur.step}): ${(pt.solve_rate*100).toFixed(1)}% @ ${pt.mean_tokens.toFixed(1)} tok`));
       svg.appendChild(m);
     });
   });
@@ -380,8 +438,9 @@ function renderSteer() {
   const W = 460, H = 310, pad = {l: 52, r: 18, t: 18, b: 42};
   const pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
 
-  let maxAbsX = 0.15, maxAbsY = 0.15;
-  RUN_IDS.forEach(rid => {
+  let maxAbsX = 0.2, maxAbsY = 0.2;
+  suiteRunIds.forEach(rid => {
+    if (!activeRuns.has(rid)) return;
     DATA.runs[rid].evals.forEach(ev => {
       const d = relDelta(ev, steerEffort);
       maxAbsX = Math.max(maxAbsX, Math.abs(d.dx) * 1.15);
@@ -392,14 +451,12 @@ function renderSteer() {
   const sx = x => pad.l + ((x + maxAbsX) / (2 * maxAbsX)) * pw;
   const sy = y => pad.t + ph - ((y + maxAbsY) / (2 * maxAbsY)) * ph;
 
-  // Quadrant highlight (top-left = Pareto strictly dominates pi_0)
   svg.appendChild(el("rect", {
     x: pad.l, y: pad.t, width: sx(0) - pad.l, height: sy(0) - pad.t,
     fill: "#ecfdf5", opacity: 0.7
   }));
   svg.appendChild(el("text", {x: pad.l + 6, y: pad.t + 14, "font-size": 10.5, fill: "#059669", "font-weight": 600}, "Strictly dominates π₀"));
 
-  // Axes through (0,0)
   svg.appendChild(el("line", {x1: pad.l, x2: W - pad.r, y1: sy(0), y2: sy(0), stroke: "#d1d5db", "stroke-dasharray": "4 3"}));
   svg.appendChild(el("line", {x1: sx(0), x2: sx(0), y1: pad.t, y2: H - pad.b, stroke: "#d1d5db", "stroke-dasharray": "4 3"}));
 
@@ -412,7 +469,7 @@ function renderSteer() {
   svg.appendChild(el("text", {x: pad.l + pw/2, y: H - 6, "text-anchor": "middle", "font-size": 12, fill: "#374151"}, "Relative Token Cost Change (← cheaper)"));
   svg.appendChild(el("text", {x: 14, y: pad.t + ph/2, transform: `rotate(-90 14 ${pad.t + ph/2})`, "text-anchor": "middle", "font-size": 12, fill: "#374151"}, "Relative Solve Gain (↑ better)"));
 
-  RUN_IDS.forEach(rid => {
+  suiteRunIds.forEach(rid => {
     if (!activeRuns.has(rid)) return;
     const r = DATA.runs[rid];
     const pts = r.evals.map(ev => {
@@ -436,7 +493,8 @@ function renderSummary() {
     <th>Condition</th><th>Effort</th><th class="num">Solve Rate</th><th class="num">Δ Solve (u)</th>
     <th class="num">Mean Tokens</th><th class="num">Cost Red. (v)</th><th class="num">Final λ</th>
   </tr></thead><tbody>`;
-  RUN_IDS.forEach(rid => {
+  suiteRunIds.forEach(rid => {
+    if (!activeRuns.has(rid)) return;
     const r = DATA.runs[rid];
     const last = r.evals[r.evals.length - 1];
     EFFORTS.forEach((e, idx) => {
@@ -475,7 +533,7 @@ function renderDiag() {
   };
 
   let maxStep = 1, minY = Infinity, maxY = -Infinity;
-  RUN_IDS.forEach(rid => {
+  suiteRunIds.forEach(rid => {
     if (!activeRuns.has(rid)) return;
     DATA.runs[rid].metrics.forEach(m => {
       maxStep = Math.max(maxStep, m.step);
@@ -503,20 +561,19 @@ function renderDiag() {
     svg.appendChild(el("text", {x: sx(s), y: H - pad.b + 16, "text-anchor": "middle", "font-size": 11, fill: "#6b7280"}, `Step ${s}`));
   }
 
-  RUN_IDS.forEach(rid => {
+  suiteRunIds.forEach(rid => {
     if (!activeRuns.has(rid)) return;
     const r = DATA.runs[rid];
     const pts = r.metrics.map(m => `${sx(m.step)},${sy(getVal(m))}`).join(" ");
-    svg.appendChild(el("polyline", {points: pts, fill: "none", stroke: r.color, "stroke-width": 2.1}));
+    svg.appendChild(el("polyline", {points: pts, fill: "none", stroke: r.color, "stroke-width": 2.2}));
   });
 }
 
 function initRollouts() {
   const probSel = document.getElementById("rollout-prob");
   const effSel = document.getElementById("rollout-effort");
-  const sampleRun = DATA.runs[RUN_IDS[0]];
-  if (!sampleRun || !sampleRun.rollouts.length) return;
-  const lastRoll = sampleRun.rollouts[sampleRun.rollouts.length - 1];
+  if (!firstRun || !firstRun.rollouts.length) return;
+  const lastRoll = firstRun.rollouts[firstRun.rollouts.length - 1];
   const samples = lastRoll.samples["medium"] || [];
   probSel.innerHTML = "";
   samples.forEach((s, idx) => {
@@ -536,7 +593,8 @@ function renderRollouts() {
   const grid = document.getElementById("rollout-grid");
   grid.innerHTML = "";
   let qText = "";
-  RUN_IDS.forEach(rid => {
+  suiteRunIds.forEach(rid => {
+    if (!activeRuns.has(rid)) return;
     const r = DATA.runs[rid];
     if (!r.rollouts.length) return;
     const last = r.rollouts[r.rollouts.length - 1];
@@ -586,6 +644,8 @@ document.getElementById("play-btn").onclick = () => {
   }
 };
 
+renderSuiteBar();
+renderPills();
 renderAll();
 initRollouts();
 </script>

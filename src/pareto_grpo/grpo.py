@@ -41,6 +41,8 @@ class GRPOConfig:
     alpha: float = 0.5
     eta: float = 0.25
     ema_decay: float = 0.5
+    max_lambda: float = 5.0
+    max_delta_log_lambda: float | None = None
     cost_scale: float = 100.0
 
     # Training schedule
@@ -58,6 +60,8 @@ class GRPOConfig:
     clip_eps: float = 0.2
     max_grad_norm: float = 1.0
     normalize_advantages: bool = True  # False -> Dr. GRPO style (R_i - mean)
+    dr_grpo: bool = False              # Unnormalized advantages + constant length denom
+    per_effort_lora: bool = False      # Separate LoRA adapter per effort level
     micro_batch_size: int = 6
 
     # LoRA
@@ -88,6 +92,7 @@ def load_model_and_tokenizer(
     lora_alpha: int = 32,
     lora_dropout: float = 0.0,
     attach_lora: bool = True,
+    per_effort_lora: bool = False,
 ) -> tuple[Any, Any]:
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     if tokenizer.pad_token_id is None:
@@ -119,7 +124,13 @@ def load_model_and_tokenizer(
                 "down_proj",
             ],
         )
-        model = get_peft_model(model, lora_cfg)
+        if per_effort_lora:
+            model = get_peft_model(model, lora_cfg, adapter_name=EFFORT_LEVELS[0])
+            for e in EFFORT_LEVELS[1:]:
+                model.add_adapter(e, lora_cfg)
+            model.set_adapter(EFFORT_LEVELS[0])
+        else:
+            model = get_peft_model(model, lora_cfg)
         if hasattr(model, "enable_input_require_grads"):
             model.enable_input_require_grads()
     return model, tokenizer
@@ -211,12 +222,15 @@ def evaluate_policy(
     max_new_tokens: int = 384,
     batch_size: int = 24,
     efforts: tuple[EffortLevel, ...] = EFFORT_LEVELS,
+    per_effort_lora: bool = False,
 ) -> dict[str, Any]:
     """Deterministic greedy evaluation across all effort levels on fixed eval set."""
     per_effort: dict[str, Any] = {}
     sample_rollouts: dict[str, list[dict[str, Any]]] = {}
 
     for effort in efforts:
+        if per_effort_lora:
+            model.set_adapter(effort)
         prompts = [format_prompt(tokenizer, p.question, effort) for p in eval_problems]
         gens = generate_completions(
             model,
@@ -350,6 +364,7 @@ def run_grpo_training(
         lora_alpha=cfg.lora_alpha,
         lora_dropout=cfg.lora_dropout,
         attach_lora=True,
+        per_effort_lora=cfg.per_effort_lora,
     )
     device = next(model.parameters()).device
     pad_id = tokenizer.pad_token_id
@@ -360,10 +375,19 @@ def run_grpo_training(
         alpha=cfg.alpha,
         eta=cfg.eta,
         ema_decay=cfg.ema_decay,
+        max_lambda=cfg.max_lambda,
+        max_delta_log_lambda=cfg.max_delta_log_lambda,
     )
 
+    if cfg.per_effort_lora:
+        trainable_params = [
+            p for n, p in model.named_parameters() if "lora_" in n
+        ]
+    else:
+        trainable_params = [p for p in model.parameters() if p.requires_grad]
+
     optimizer = torch.optim.AdamW(
-        [p for p in model.parameters() if p.requires_grad],
+        trainable_params,
         lr=cfg.lr,
         weight_decay=cfg.weight_decay,
     )
@@ -412,16 +436,37 @@ def run_grpo_training(
                 expanded_meta.append((g_idx, prob, effort))
 
         # 2. Sample G rollouts per prompt
-        gens = generate_completions(
-            model,
-            tokenizer,
-            expanded_prompts,
-            max_new_tokens=cfg.max_new_tokens,
-            temperature=cfg.temperature,
-            top_p=cfg.top_p,
-            do_sample=True,
-            batch_size=min(36, len(expanded_prompts)),
-        )
+        if cfg.per_effort_lora:
+            gens = []
+            # batch_specs is grouped sequentially by effort in EFFORT_LEVELS
+            per_eff_count = cfg.prompts_per_effort_per_step * cfg.group_size
+            for e_idx, effort in enumerate(EFFORT_LEVELS):
+                model.set_adapter(effort)
+                s_i = e_idx * per_eff_count
+                e_i = s_i + per_eff_count
+                gens.extend(
+                    generate_completions(
+                        model,
+                        tokenizer,
+                        expanded_prompts[s_i:e_i],
+                        max_new_tokens=cfg.max_new_tokens,
+                        temperature=cfg.temperature,
+                        top_p=cfg.top_p,
+                        do_sample=True,
+                        batch_size=min(36, per_eff_count),
+                    )
+                )
+        else:
+            gens = generate_completions(
+                model,
+                tokenizer,
+                expanded_prompts,
+                max_new_tokens=cfg.max_new_tokens,
+                temperature=cfg.temperature,
+                top_p=cfg.top_p,
+                do_sample=True,
+                batch_size=min(36, len(expanded_prompts)),
+            )
 
         # 3. Verify & compute rewards + group-relative advantages
         rollouts: list[dict[str, Any]] = []
@@ -468,7 +513,7 @@ def run_grpo_training(
             if std < 1e-6:
                 zero_var_groups += 1
                 advs = np.zeros_like(rews)
-            elif cfg.normalize_advantages:
+            elif cfg.normalize_advantages and (not cfg.dr_grpo):
                 advs = (rews - mean) / (std + 1e-6)
             else:
                 advs = rews - mean
@@ -486,10 +531,23 @@ def run_grpo_training(
         total_loss_val = 0.0
         total_kl_val = 0.0
         total_ent_val = 0.0
-        num_micro = math.ceil(len(rollouts) / cfg.micro_batch_size)
 
-        for mb_start in range(0, len(rollouts), cfg.micro_batch_size):
-            mb = rollouts[mb_start : mb_start + cfg.micro_batch_size]
+        # Build micro-batches; when per_effort_lora=True, keep each micro-batch pure-effort
+        micro_batches: list[tuple[EffortLevel | None, list[dict[str, Any]]]] = []
+        if cfg.per_effort_lora:
+            for effort in EFFORT_LEVELS:
+                eff_rollouts = [r for r in rollouts if r["effort"] == effort]
+                for mb_start in range(0, len(eff_rollouts), cfg.micro_batch_size):
+                    micro_batches.append((effort, eff_rollouts[mb_start : mb_start + cfg.micro_batch_size]))
+        else:
+            for mb_start in range(0, len(rollouts), cfg.micro_batch_size):
+                micro_batches.append((None, rollouts[mb_start : mb_start + cfg.micro_batch_size]))
+
+        num_micro = len(micro_batches)
+
+        for mb_effort, mb in micro_batches:
+            if mb_effort is not None:
+                model.set_adapter(mb_effort)
             input_ids, attn_mask, comp_mask = _collate_rollouts(mb, pad_id, device)
             adv_t = torch.tensor(
                 [r["advantage"] for r in mb], dtype=torch.float32, device=device
@@ -518,9 +576,13 @@ def run_grpo_training(
             log_r = (ref_lp - cur_lp).clamp(-20.0, 20.0)
             kl_per_tok = torch.exp(log_r) - log_r - 1.0
 
-            # Average per completion first, then over micro-batch (Dr. GRPO / standard token mean)
             tok_counts = shift_mask.sum(dim=1).clamp_min(1.0)
-            pg_loss_per_seq = -(pg_obj * shift_mask).sum(dim=1) / tok_counts
+            if cfg.dr_grpo:
+                # Dr. GRPO: divide by constant max_new_tokens so short responses
+                # do not receive amplified 1/L per-token gradients.
+                pg_loss_per_seq = -(pg_obj * shift_mask).sum(dim=1) / float(cfg.max_new_tokens)
+            else:
+                pg_loss_per_seq = -(pg_obj * shift_mask).sum(dim=1) / tok_counts
             kl_per_seq = (kl_per_tok * shift_mask).sum(dim=1) / tok_counts
 
             loss = (pg_loss_per_seq.mean() + cfg.kl_coef * kl_per_seq.mean()) / num_micro
@@ -532,7 +594,7 @@ def run_grpo_training(
 
         grad_norm = float(
             torch.nn.utils.clip_grad_norm_(
-                [p for p in model.parameters() if p.requires_grad],
+                trainable_params,
                 cfg.max_grad_norm,
             ).item()
         )
@@ -598,6 +660,7 @@ def run_grpo_training(
                 eval_problems,
                 max_new_tokens=cfg.max_new_tokens,
                 batch_size=cfg.eval_batch_size,
+                per_effort_lora=cfg.per_effort_lora,
             )
             ev_record = {
                 "step": step,

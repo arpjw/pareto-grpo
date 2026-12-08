@@ -18,6 +18,10 @@ def main() -> None:
     parser.add_argument("--alpha", type=float, default=0.5)
     parser.add_argument("--eta", type=float, default=0.25)
     parser.add_argument("--ema-decay", type=float, default=0.5)
+    parser.add_argument("--max-lambda", type=float, default=5.0)
+    parser.add_argument("--max-delta-log-lambda", type=float, default=None)
+    parser.add_argument("--per-effort-lora", action="store_true")
+    parser.add_argument("--dr-grpo", action="store_true")
     parser.add_argument("--steps", type=int, default=80)
     parser.add_argument("--eval-every", type=int, default=20)
     parser.add_argument("--prompts-per-effort", type=int, default=2)
@@ -43,6 +47,10 @@ def main() -> None:
         alpha=args.alpha,
         eta=args.eta,
         ema_decay=args.ema_decay,
+        max_lambda=args.max_lambda,
+        max_delta_log_lambda=args.max_delta_log_lambda,
+        per_effort_lora=args.per_effort_lora,
+        dr_grpo=args.dr_grpo,
         cost_scale=baseline.cost_scale,
         num_steps=args.steps,
         eval_every=args.eval_every,

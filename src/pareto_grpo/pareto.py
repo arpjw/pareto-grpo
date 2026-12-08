@@ -152,6 +152,7 @@ class AdaptiveLambdaController:
         ema_decay: float = 0.0,
         min_lambda: float = 1e-4,
         max_lambda: float = 5.0,
+        max_delta_log_lambda: float | None = None,
     ) -> None:
         if not 0.0 <= alpha <= 1.0:
             raise ValueError(f"alpha must be in [0, 1], got {alpha}")
@@ -165,6 +166,7 @@ class AdaptiveLambdaController:
         self.ema_decay = ema_decay
         self.min_log_lambda = math.log(min_lambda)
         self.max_log_lambda = math.log(max_lambda)
+        self.max_delta_log_lambda = max_delta_log_lambda
 
         self.log_lambdas: dict[EffortLevel, float] = {
             e: math.log(max(baseline.efforts[e].init_lambda, min_lambda))
@@ -208,6 +210,8 @@ class AdaptiveLambdaController:
             delta = 0.0
         else:
             delta = self.eta * ((1.0 - self.alpha) * u_hat - self.alpha * v_hat)
+            if self.max_delta_log_lambda is not None:
+                delta = min(max(delta, -self.max_delta_log_lambda), self.max_delta_log_lambda)
             new_log = min(
                 max(self.log_lambdas[effort] + delta, self.min_log_lambda),
                 self.max_log_lambda,
