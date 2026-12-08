@@ -10,17 +10,31 @@ from typing import Any
 
 RUN_SPECS = [
     ("fixed_lambda", "Fixed λ (SWE-2)", "#6b7280"),
-    ("alpha_0.0", "α = 0.0 (naive)", "#0ea5e9"),
-    ("alpha_0.5", "α = 0.5 (naive)", "#8b5cf6"),
-    ("alpha_1.0", "α = 1.0 (naive)", "#f97316"),
+    ("alpha_0.0", "α = 0.0 (std GRPO)", "#0ea5e9"),
+    ("alpha_0.5", "α = 0.5 (std GRPO)", "#8b5cf6"),
+    ("alpha_1.0", "α = 1.0 (std GRPO)", "#f97316"),
     ("stab_alpha_0.0", "α = 0.0 (stabilized dual)", "#0284c7"),
     ("stab_alpha_0.5", "α = 0.5 (stabilized dual)", "#7c3aed"),
     ("stab_alpha_1.0", "α = 1.0 (stabilized dual)", "#ea580c"),
     ("isolated_alpha_0.5", "α = 0.5 + Per-Effort LoRA", "#10b981"),
+    ("drgrpo_alpha_0.0", "α = 0.0 + Dr. GRPO", "#06b6d4"),
+    ("drgrpo_alpha_0.5", "α = 0.5 + Dr. GRPO", "#a855f7"),
     ("drgrpo_alpha_1.0", "α = 1.0 + Dr. GRPO", "#e11d48"),
 ]
 
 SUITES = [
+    {
+        "id": "drgrpo_fan",
+        "label": "Dr. GRPO Steering Fan (α = 0, 0.5, 1)",
+        "desc": "Removing 1/L length normalization and advantage std-scaling restores textbook monotonic α-steering across all three effort levels (KL = 0.006–0.042).",
+        "runs": ["fixed_lambda", "drgrpo_alpha_0.0", "drgrpo_alpha_0.5", "drgrpo_alpha_1.0"],
+    },
+    {
+        "id": "naive",
+        "label": "Std GRPO (Broken Fan)",
+        "desc": "SWE-2 fixed λ vs. the exact same mirror-descent adaptive-λ (η=0.45, ema=0.6) under standard GRPO — all α collapse into short-CoT hysteresis.",
+        "runs": ["fixed_lambda", "alpha_0.0", "alpha_0.5", "alpha_1.0"],
+    },
     {
         "id": "causal",
         "label": "Causal Mechanism Proofs",
@@ -28,20 +42,14 @@ SUITES = [
         "runs": ["fixed_lambda", "alpha_0.5", "isolated_alpha_0.5", "alpha_1.0", "drgrpo_alpha_1.0"],
     },
     {
-        "id": "naive",
-        "label": "1. Naive Adaptive-λ (Std GRPO)",
-        "desc": "SWE-2 fixed λ vs. unclipped mirror-descent adaptive-λ (η=0.45, ema=0.6) under standard GRPO.",
-        "runs": ["fixed_lambda", "alpha_0.0", "alpha_0.5", "alpha_1.0"],
-    },
-    {
         "id": "stabilized",
-        "label": "2. Stabilized Dual (Std GRPO)",
-        "desc": "Damped & clipped dual (η=0.10, |Δlog λ|≤0.15, ema=0.8, max λ=1.0) under standard GRPO.",
+        "label": "Stabilized Dual (Std GRPO)",
+        "desc": "Damped & clipped dual (η=0.10, |Δlog λ|≤0.15, ema=0.8, max λ=1.0) under standard GRPO — helps partially but cannot prevent late-stage collapse.",
         "runs": ["fixed_lambda", "stab_alpha_0.0", "stab_alpha_0.5", "stab_alpha_1.0"],
     },
     {
         "id": "all",
-        "label": "All 9 Runs",
+        "label": "All 11 Runs",
         "desc": "Every seed-matched condition overlaid together.",
         "runs": [r[0] for r in RUN_SPECS],
     },
@@ -172,7 +180,7 @@ HTML_TEMPLATE = r"""<!doctype html>
   <header>
     <h1>Adaptive-λ Pareto Frontier Steering on Qwen2.5-0.5B-Instruct (LoRA GRPO)</h1>
     <p class="subtitle">
-      9 seed-matched single-T4 runs on GSM8K (held-out eval N = <span id="eval-n"></span>, 3 effort levels, 35 GRPO steps each):
+      11 seed-matched single-T4 runs on GSM8K (held-out eval N = <span id="eval-n"></span>, 3 effort levels, 35 GRPO steps each):
       testing SWE-2's fixed slope penalty vs. mirror-descent adaptive-λ, stabilized duals, per-effort LoRA isolation, and Dr. GRPO.
     </p>
     <div class="suite-bar" id="suite-bar"></div>
