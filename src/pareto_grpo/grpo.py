@@ -99,7 +99,7 @@ def load_model_and_tokenizer(
 
     model = AutoModelForCausalLM.from_pretrained(
         model_name,
-        torch_dtype=dtype,
+        dtype=dtype,
         device_map="cuda" if use_cuda else None,
     )
     if attach_lora:
@@ -120,6 +120,8 @@ def load_model_and_tokenizer(
             ],
         )
         model = get_peft_model(model, lora_cfg)
+        if hasattr(model, "enable_input_require_grads"):
+            model.enable_input_require_grads()
     return model, tokenizer
 
 
@@ -269,23 +271,39 @@ def _compute_token_logprobs_and_entropy(
     completion_mask: torch.Tensor,
     need_entropy: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
-    """Compute per-token log-probabilities for shifted targets where completion_mask == 1."""
+    """Compute per-token log-probabilities only on completion positions (low VRAM for large vocab)."""
     logits = model(input_ids=input_ids, attention_mask=attention_mask, use_cache=False).logits
     # Shift: logits[:, :-1] predicts input_ids[:, 1:]
-    shift_logits = logits[:, :-1, :].float()
+    shift_logits = logits[:, :-1, :]
     shift_labels = input_ids[:, 1:]
     shift_mask = completion_mask[:, 1:]
 
-    log_probs = F.log_softmax(shift_logits, dim=-1)
-    token_lp = log_probs.gather(-1, shift_labels.unsqueeze(-1)).squeeze(-1)
-    token_lp = token_lp * shift_mask
+    # Select only active completion positions so log_softmax never materializes
+    # [B, full_seq_len, 151936] in fp32.
+    active = shift_mask > 0.5
+    token_lp = torch.zeros_like(shift_mask, dtype=torch.float32)
+    entropy: torch.Tensor | None = None
 
-    entropy = None
-    if need_entropy:
-        probs = log_probs.exp()
-        tok_ent = -(probs * log_probs).sum(dim=-1)
-        denom = shift_mask.sum().clamp_min(1.0)
-        entropy = (tok_ent * shift_mask).sum() / denom
+    if active.any():
+        active_logits = shift_logits[active].float()  # [N_active, V]
+        active_labels = shift_labels[active]          # [N_active]
+        # Exact log_softmax via cross_entropy (fused, memory-efficient)
+        active_lp = -F.cross_entropy(active_logits, active_labels, reduction="none")
+        token_lp[active] = active_lp
+
+        if need_entropy:
+            with torch.no_grad():
+                # Chunked entropy so we never allocate [N_active, V] * 2 at once
+                ent_sum = 0.0
+                n_act = active_logits.shape[0]
+                chunk = 128
+                for s in range(0, n_act, chunk):
+                    lg = active_logits[s : s + chunk]
+                    lp = F.log_softmax(lg, dim=-1)
+                    ent_sum += float(-(lp.exp() * lp).sum().item())
+                entropy = torch.tensor(ent_sum / max(n_act, 1), device=input_ids.device)
+    elif need_entropy:
+        entropy = torch.tensor(0.0, device=input_ids.device)
 
     return token_lp, entropy
 

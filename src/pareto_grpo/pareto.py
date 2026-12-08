@@ -52,30 +52,28 @@ class ParetoBaseline:
     ) -> "ParetoBaseline":
         """Build baseline from (solve_rate, mean_tokens) per effort and estimate slopes.
 
-        Estimates tangent slopes s'(c) via finite differences across the ordered
-        effort points (low, medium, high):
-          - low: forward secant to medium
-          - medium: central secant (low -> high)
-          - high: backward secant from medium
-        Clamped below by `min_slope` in case empirical noise makes a secant <= 0.
+        Fits a smooth concave Pareto curve s(c) = a + b * ln(c) by ordinary least squares
+        across the measured effort points (matching SWE-2's smooth Pareto tangent fit),
+        so the initial slope-matched penalties lambda_0^(e) = s'(c_e) = b / c_e are
+        strictly positive and decrease with effort level.
         """
         pts = {
-            e: (measurements[e][0], measurements[e][1] / cost_scale)
+            e: (measurements[e][0], max(measurements[e][1] / cost_scale, 1e-4))
             for e in EFFORT_LEVELS
         }
 
-        def safe_slope(e1: EffortLevel, e2: EffortLevel) -> float:
-            s1, c1 = pts[e1]
-            s2, c2 = pts[e2]
-            dc = c2 - c1
-            if abs(dc) < 1e-6:
-                return min_slope
-            return max((s2 - s1) / dc, min_slope)
+        xs = [math.log(pts[e][1]) for e in EFFORT_LEVELS]
+        ys = [pts[e][0] for e in EFFORT_LEVELS]
+        x_mean = sum(xs) / len(xs)
+        y_mean = sum(ys) / len(ys)
+        denom = sum((x - x_mean) ** 2 for x in xs)
+        if denom > 1e-9:
+            b_fit = sum((x - x_mean) * (y - y_mean) for x, y in zip(xs, ys)) / denom
+        else:
+            b_fit = min_slope
 
         slopes: dict[EffortLevel, float] = {
-            "low": safe_slope("low", "medium"),
-            "medium": safe_slope("low", "high"),
-            "high": safe_slope("medium", "high"),
+            e: max(b_fit / pts[e][1], min_slope) for e in EFFORT_LEVELS
         }
 
         efforts = {

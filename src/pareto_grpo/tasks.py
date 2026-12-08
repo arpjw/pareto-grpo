@@ -11,19 +11,46 @@ from .pareto import EFFORT_LEVELS, EffortLevel
 
 EFFORT_SYSTEM_PROMPTS: dict[EffortLevel, str] = {
     "low": (
-        "You are a concise math solver. "
-        "Effort level: LOW. Solve in 1-2 brief lines of arithmetic with minimal words, "
-        "then write only the final numeric answer inside <answer>...</answer>."
+        "Effort: LOW. Match the terse equation-only style of the example, "
+        "then put the final number in \\boxed{}."
     ),
     "medium": (
-        "You are a clear math solver. "
-        "Effort level: MEDIUM. Show the key reasoning steps cleanly, "
-        "then write the final numeric answer inside <answer>...</answer>."
+        "Effort: MEDIUM. Match the concise step-by-step style of the example, "
+        "then put the final number in \\boxed{}."
     ),
     "high": (
-        "You are a thorough math solver. "
-        "Effort level: HIGH. Work through every step carefully and double-check your "
-        "calculations before writing the final numeric answer inside <answer>...</answer>."
+        "Effort: HIGH. Match the thorough step-by-step and verification style of the example, "
+        "then put the final number in \\boxed{}."
+    ),
+}
+
+_DEMO_Q = (
+    "A bakery makes 24 muffins in the morning and 18 muffins in the afternoon. "
+    "They sell 29 muffins by evening. How many muffins are left?"
+)
+
+EFFORT_FEWSHOT_ASSISTANT: dict[EffortLevel, str] = {
+    "low": "24 + 18 = 42. 42 - 29 = 13. \\boxed{13}",
+    "medium": (
+        "First, find the total muffins baked:\n"
+        "24 + 18 = 42 muffins.\n\n"
+        "Next, subtract the muffins sold:\n"
+        "42 - 29 = 13 muffins.\n\n"
+        "Therefore, there are \\boxed{13} muffins left."
+    ),
+    "high": (
+        "Let's carefully track the number of muffins step by step.\n\n"
+        "Step 1: Count the muffins baked during the day.\n"
+        "- Morning batch: 24 muffins.\n"
+        "- Afternoon batch: 18 muffins.\n"
+        "- Total baked = 24 + 18. Breaking it down: 24 + 10 = 34, and 34 + 8 = 42 muffins.\n\n"
+        "Step 2: Subtract the muffins sold by evening.\n"
+        "- Muffins sold: 29.\n"
+        "- Remaining = 42 - 29. Breaking it down: 42 - 20 = 22, and 22 - 9 = 13 muffins.\n\n"
+        "Step 3: Double-check by adding back the sold muffins.\n"
+        "- 13 remaining + 29 sold = 42 total.\n"
+        "- Compare against baked total: 24 + 18 = 42. Both match!\n\n"
+        "Final answer: \\boxed{13}"
     ),
 }
 
@@ -84,23 +111,22 @@ def verify_completion(completion: str, gold_answer: str) -> VerifyResult:
     if gold is None:
         return VerifyResult(correct=False, strict_format=False, extracted=None)
 
-    # 1. Preferred: <answer>...</answer>
-    tag_matches = _ANSWER_TAG_RE.findall(completion)
-    if tag_matches:
-        extracted = normalize_number(tag_matches[-1])
+    # 1. Preferred: \boxed{...} or <answer>...</answer>
+    boxed = _BOXED_RE.findall(completion)
+    if boxed:
+        extracted = normalize_number(boxed[-1])
         return VerifyResult(
             correct=(extracted == gold),
             strict_format=True,
             extracted=extracted,
         )
 
-    # 2. Fallback: \boxed{...}
-    boxed = _BOXED_RE.findall(completion)
-    if boxed:
-        extracted = normalize_number(boxed[-1])
+    tag_matches = _ANSWER_TAG_RE.findall(completion)
+    if tag_matches:
+        extracted = normalize_number(tag_matches[-1])
         return VerifyResult(
             correct=(extracted == gold),
-            strict_format=False,
+            strict_format=True,
             extracted=extracted,
         )
 
@@ -132,6 +158,8 @@ def build_prompt_messages(question: str, effort: EffortLevel) -> list[dict[str, 
         raise ValueError(f"Unknown effort level: {effort}")
     return [
         {"role": "system", "content": EFFORT_SYSTEM_PROMPTS[effort]},
+        {"role": "user", "content": _DEMO_Q},
+        {"role": "assistant", "content": EFFORT_FEWSHOT_ASSISTANT[effort]},
         {"role": "user", "content": question.strip()},
     ]
 

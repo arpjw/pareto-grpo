@@ -1,0 +1,28 @@
+{
+  "model_name": "Qwen/Qwen2.5-0.5B-Instruct",
+  "eval_size": 60,
+  "cost_scale": 100.0,
+  "efforts": {
+    "low": {
+      "effort": "low",
+      "solve_rate": 0.23333333333333334,
+      "mean_tokens": 106.13333333333334,
+      "cost_scale": 100.0,
+      "init_lambda": 0.17478653625519852
+    },
+    "medium": {
+      "effort": "medium",
+      "solve_rate": 0.3333333333333333,
+      "mean_tokens": 244.85,
+      "cost_scale": 100.0,
+      "init_lambda": 0.07576343767429748
+    },
+    "high": {
+      "effort": "high",
+      "solve_rate": 0.45,
+      "mean_tokens": 286.3,
+      "cost_scale": 100.0,
+      "init_lambda": 0.06479454318739693
+    }
+  }
+}
