@@ -2,6 +2,12 @@
 
 Testing **adaptive-λ Pareto frontier steering** ([Lakkapragada, 2026](https://anishlk.com/swe-2-extended/), extending Cognition's SWE-2 slope-matched reward) on a **real 0.5B LLM (`Qwen/Qwen2.5-0.5B-Instruct`)** with LoRA GRPO on a single 16 GB NVIDIA T4.
 
+**Interactive essay & full writeup:** [aryasomu.com/writing/steering-the-pareto-frontier](https://aryasomu.com/writing/steering-the-pareto-frontier)
+
+![Standard GRPO vs Dr. GRPO steering fan](assets/fig1_std_vs_drgrpo.png)
+
+![Causal mechanism proofs](assets/fig2_causal_proofs.png)
+
 ## Setup
 
 - **Model:** `Qwen/Qwen2.5-0.5B-Instruct` (FP16 + LoRA `r=16`, reference log-probs via `disable_adapter()`)
